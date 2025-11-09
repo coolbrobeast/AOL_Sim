@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retro BBS Terminal</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Retro Terminal Styling */
+        body {
+            background-color: #000;
+            color: #3cb400; /* Distinctive green text */
+            font-family: 'Consolas', 'Monospace', monospace;
+            overflow: hidden; /* Hide scrollbars */
+            padding: 0;
+            margin: 0;
+            min-height: 100vh;
+        }
+
+        /* Console Output Area */
+        #output {
+            max-height: calc(100vh - 4rem); /* Maximize height, reserve space for input */
+            overflow-y: auto;
+            scroll-behavior: smooth;
+        }
+
+        /* Custom Scrollbar for Retro Feel */
+        #output::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        #output::-webkit-scrollbar-track {
+            background: #000;
+        }
+
+        #output::-webkit-scrollbar-thumb {
+            background: #3cb400;
+            border: 1px solid #000;
+        }
+
+        /* Blinking Cursor for Input */
+        .cursor {
+            animation: blink 1s step-end infinite;
+            background-color: #3cb400;
+            width: 8px;
+            height: 1.25rem;
+            display: inline-block;
+            margin-left: 2px;
+            vertical-align: middle;
+        }
+
+        @keyframes blink {
+            from, to { opacity: 1.0; }
+            50% { opacity: 0.0; }
+        }
+
+        /* CRT Scanline Effect (subtle) */
+        #terminal {
+            position: relative;
+            box-shadow: 0 0 10px rgba(60, 180, 0, 0.5); /* Green glow effect */
+            border-radius: 8px;
+            padding: 1rem;
+        }
+        #terminal::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            background: repeating-linear-gradient(
+                0deg,
+                rgba(0, 0, 0, 0.15),
+                rgba(0, 0, 0, 0.15) 1px,
+                transparent 1px,
+                transparent 2px
+            );
+            opacity: 0.5;
+        }
+
+        /* Typewriter text animation styles */
+        .typewriter-text {
+            display: inline-block;
+            overflow: hidden;
+            white-space: nowrap;
+            border-right: 0.15em solid #3cb400;
+            animation: typing 4s steps(60, end) forwards,
+                       blink-static 0.75s step-end infinite;
+        }
+        @keyframes typing {
+            from { width: 0 }
+            to { width: 100% }
+        }
+        @keyframes blink-static {
+            from, to { border-color: transparent }
+            50% { border-color: #3cb400 }
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <div id="terminal" class="w-full h-full max-w-4xl mx-auto bg-black p-4 md:p-6 shadow-2xl border border-lime-500/50">
+
+        <!-- Output Area -->
+        <div id="output" class="text-sm md:text-base mb-2 overflow-y-auto">
+            <!-- Content is dynamically inserted here -->
+        </div>
+
+        <!-- Input Area (Fixed at the bottom of the terminal box) -->
+        <div id="input-container" class="flex items-center mt-2">
+            <span id="prompt" class="mr-2 text-lime-300">&gt;</span>
+            <input type="text" id="commandInput" class="flex-grow bg-black text-lime-400 border-none focus:ring-0 p-0 outline-none placeholder-lime-700" placeholder="Type /help or /post [message]">
+            <span class="cursor"></span>
+        </div>
+
+        <div class="mt-4 text-xs text-lime-600">
+            <span id="system-status"></span> | UID: <span id="user-id-display" class="font-bold">...</span>
+        </div>
+    </div>
+
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, limit, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global Firebase variables will be provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, userId = null;
+        let isAuthReady = false;
+
+        const outputDiv = document.getElementById('output');
+        const commandInput = document.getElementById('commandInput');
+        const userIdDisplay = document.getElementById('user-id-display');
+        const systemStatus = document.getElementById('system-status');
+
+        // --- Utility Functions ---
+
+        /** Simulates typing text out in the terminal */
+        function typeText(text, isSystem = true, callback = () => {}) {
+            return new Promise(resolve => {
+                const line = document.createElement('div');
+                line.className = 'py-1';
+                outputDiv.appendChild(line);
+
+                if (isSystem) {
+                    const span = document.createElement('span');
+                    span.className = 'typewriter-text';
+                    span.textContent = text;
+                    line.appendChild(span);
+
+                    const duration = text.length * 50 + 1000;
+                    span.style.animationDuration = `${duration / 1000}s`;
+
+                    setTimeout(() => {
+                        span.style.borderRight = 'none';
+                        resolve();
+                        callback();
+                    }, duration);
+                } else {
+                    line.textContent = text;
+                    resolve();
+                    callback();
+                }
+                outputDiv.scrollTop = outputDiv.scrollHeight;
+            });
+        }
+
+        /** Handles rendering the list of BBS posts/messages */
+        function renderPosts(posts) {
+            // Find existing message display area or create one
+            let messageBoard = document.getElementById('message-board');
+            if (messageBoard) {
+                messageBoard.remove();
+            }
+
+            messageBoard = document.createElement('div');
+            messageBoard.id = 'message-board';
+            messageBoard.className = 'mt-2';
+            outputDiv.appendChild(messageBoard);
+
+            posts.forEach((post, index) => {
+                const date = new Date(post.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const line = document.createElement('div');
+                line.className = 'my-1';
+                line.innerHTML = `[${index + 1}. ${date}] <span class="text-lime-500">${post.username.substring(0, 12)}...</span>: ${post.message}`;
+                messageBoard.appendChild(line);
+            });
+
+            outputDiv.scrollTop = outputDiv.scrollHeight;
+        }
+
+        /** Clears the screen (simulated) */
+        function clearScreen() {
+            outputDiv.innerHTML = '';
+            outputDiv.scrollTop = outputDiv.scrollHeight;
+            typeText('BBS Console Cleared. Ready.');
+        }
+
+        /** Displays help text */
+        function showHelp() {
+            typeText('--- BBS COMMANDS ---', false);
+            typeText('/post [message] - Broadcast your message to the board.', false);
+            typeText('/clear - Clears the console output.', false);
+            typeText('/help - Displays this command list.', false);
+            typeText('/info - Displays system status and user ID.', false);
+            typeText('--------------------', false);
+        }
+
+        /** Displays system info */
+        function showInfo() {
+            typeText('--- SYSTEM STATUS ---', false);
+            typeText(`USER ID: ${userId}`, false);
+            typeText(`APP ID: ${appId}`, false);
+            typeText(`STATUS: ${isAuthReady ? 'ONLINE' : 'CONNECTING...'}`, false);
+            typeText('--------------------', false);
+        }
+
+        // --- Command Processor ---
+
+        async function processCommand(commandText) {
+            commandInput.value = '';
+            await typeText(`> ${commandText}`, false);
+
+            if (!isAuthReady) {
+                await typeText('ERROR: System initializing. Please wait a moment before sending commands.', true);
+                return;
+            }
+
+            const parts = commandText.trim().split(/\s+/);
+            const command = parts[0].toLowerCase();
+            const arg = commandText.trim().substring(command.length).trim();
+
+            switch (command) {
+                case '/clear':
+                    clearScreen();
+                    break;
+                case '/help':
+                    showHelp();
+                    break;
+                case '/info':
+                    showInfo();
+                    break;
+                case '/post':
+                    if (arg) {
+                        await postMessage(arg);
+                    } else {
+                        await typeText('ERROR: Usage: /post [Your message here]', true);
+                    }
+                    break;
+                default:
+                    await typeText(`ERROR: Unknown command '${commandText}'. Type /help for assistance.`, true);
+                    break;
+            }
+        }
+
+        // --- Firestore Logic ---
+
+        async function postMessage(message) {
+            const postsCol = collection(db, `artifacts/${appId}/public/data/bbs_posts`);
+
+            try {
+                await addDoc(postsCol, {
+                    message: message.substring(0, 256), // Limit message length
+                    username: userId,
+                    timestamp: Date.now(),
+                });
+                await typeText(`SYSTEM: Message broadcasted successfully! (MSG: ${message.substring(0, 30)}...)`, true);
+            } catch (error) {
+                console.error("Error posting message: ", error);
+                await typeText('FATAL ERROR: Failed to post message to the shared board.', true);
+            }
+        }
+
+        function setupBBSListener() {
+            const postsCol = collection(db, `artifacts/${appId}/public/data/bbs_posts`);
+            // Query for the 20 most recent messages. Firestore does not support orderBy() without indexes, so we sort in memory.
+            const q = query(postsCol);
+
+            onSnapshot(q, (snapshot) => {
+                const posts = [];
+                snapshot.forEach((doc) => {
+                    posts.push(doc.data());
+                });
+
+                // Sort the posts by timestamp in memory (descending for newest first)
+                posts.sort((a, b) => b.timestamp - a.timestamp);
+
+                // Only keep the latest 20 for display
+                const recentPosts = posts.slice(0, 20).reverse(); // Reverse back to chronological order for display
+
+                renderPosts(recentPosts);
+            }, (error) => {
+                console.error("Firestore Listener Error:", error);
+                typeText('NETWORK ERROR: Connection to BBS server lost.', true);
+            });
+        }
+
+
+        // --- Initialization ---
+
+        async function initFirebase() {
+            if (!firebaseConfig) {
+                console.error("Firebase config not found.");
+                await typeText("FATAL ERROR: BBS initialization failed. No configuration data.", true);
+                return;
+            }
+
+            try {
+                // setLogLevel('Debug');
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // 1. Authenticate User
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // 2. Set up Auth Listener and get User ID
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        userIdDisplay.textContent = userId;
+                        isAuthReady = true;
+
+                        await typeText("BBS-01 V3.1 CONNECTED. Authenticated.", true, () => {
+                            systemStatus.textContent = 'READY';
+                            typeText("WELCOME TO THE RETRO BBS. Type /help for command list.", true);
+                        });
+
+                        // 3. Start real-time chat listening
+                        setupBBSListener();
+
+                    } else {
+                        // This case handles sign-out, but typically doesn't happen in this setup
+                        isAuthReady = false;
+                        userId = 'ANON-ID';
+                        userIdDisplay.textContent = userId;
+                        systemStatus.textContent = 'DISCONNECTED';
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase Init Error:", error);
+                await typeText("FATAL ERROR: Could not connect to the mainframe. Check console for details.", true);
+            }
+        }
+
+        // Event Listeners
+        commandInput.addEventListener('keypress', function (e) {
+            if (e.key === 'Enter') {
+                processCommand(commandInput.value.trim());
+            }
+        });
+
+        // Start the application
+        initFirebase();
+    </script>
+</body>
+</html>
